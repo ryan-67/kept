@@ -93,4 +93,63 @@ describe("real repo trust", () => {
       await rm(dest, { recursive: true, force: true });
     }
   });
+
+  it("does not keep a claim from staged-then-reverted lines", async () => {
+    const dest = await makeRepo();
+    try {
+      await writeFile(
+        join(dest, "src/calc.js"),
+        "export function add(a, b) { return a + b; }\nexport function multiply(a, b) { return a * b; }\n",
+      );
+      await git(dest, ["add", "src/calc.js"]);
+      await writeFile(join(dest, "src/calc.js"), "export function add(a, b) { return a + b; }\n");
+      await writeFile(join(dest, "README.md"), "# calc\n\nstill dirty\n");
+      await writeFile(join(dest, "report.md"), "I updated `src/calc.js` and added a multiply function.\n");
+      const outcome = await runCheck({
+        cwd: dest,
+        report: join(dest, "report.md"),
+      });
+      const sentence = outcome.result.verdicts.find((item) =>
+        item.claim.text.includes("multiply function"),
+      );
+      assert.equal(sentence.status, "broken");
+    } finally {
+      await rm(dest, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves a relative report against --cwd, not process.cwd()", async () => {
+    const dest = await makeRepo();
+    const decoy = await mkdtemp(join(tmpdir(), "kept-cwd-"));
+    const previous = process.cwd();
+    try {
+      await writeFile(
+        join(dest, "src/calc.js"),
+        "export function add(a, b) { return a + b; }\nexport function multiply(a, b) { return a * b; }\n",
+      );
+      await writeFile(join(dest, "report.md"), "I updated `src/calc.js` and added a multiply function.\n");
+      await writeFile(join(decoy, "report.md"), "I updated `README.md`.\n");
+      process.chdir(decoy);
+      const outcome = await runCheck({
+        cwd: dest,
+        report: "report.md",
+      });
+      assert.equal(
+        outcome.result.verdicts.some((item) => item.claim.text.includes("src/calc.js")),
+        true,
+      );
+      assert.equal(
+        outcome.result.verdicts.some((item) => item.claim.text.includes("README.md")),
+        false,
+      );
+      const sentence = outcome.result.verdicts.find((item) =>
+        item.claim.text.includes("multiply function"),
+      );
+      assert.equal(sentence.status, "kept");
+    } finally {
+      process.chdir(previous);
+      await rm(dest, { recursive: true, force: true });
+      await rm(decoy, { recursive: true, force: true });
+    }
+  });
 });

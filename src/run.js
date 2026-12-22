@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { extractTestimony } from "./io.js";
 import { extractClaims } from "./extract.js";
 import { collectGitEvidence, findRepoRoot } from "./git.js";
@@ -66,14 +66,12 @@ export async function runCheck({
 }
 
 async function resolveInput(repo, file) {
-  const candidates = [resolve(file), resolve(repo, file)];
-  for (const candidate of candidates) {
-    try {
-      await readFile(candidate);
-      return candidate;
-    } catch {
-      // Try the next candidate path.
-    }
+  // Relative exhibit paths belong to the repo under audit, never process.cwd().
+  const candidate = isAbsolute(file) ? file : resolve(repo, file);
+  try {
+    await readFile(candidate);
+    return candidate;
+  } catch {
+    throw new Error(`cannot read ${file}`);
   }
-  throw new Error(`cannot read ${file}`);
 }

@@ -73,7 +73,7 @@ async function resolveBase(cwd, requested, ignored = new Set()) {
     return { ref: requested, label: requested, mode: "ref" };
   }
 
-  const porcelain = await git(cwd, ["status", "--porcelain"]);
+  const porcelain = await git(cwd, ["status", "--porcelain", "-z"]);
   if (hasRelevantDirt(porcelain, ignored)) {
     const head = await hasHead(cwd);
     return head
@@ -96,35 +96,19 @@ async function listChangedFiles(cwd, base) {
   const files = [];
   const seen = new Set();
 
-  const nameStatus = await git(cwd, ["diff", "--name-status", "--find-renames", base.ref]);
-  for (const line of nameStatus.split("\n")) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    const code = parts[0];
-    const status = code[0];
-    const path = status === "R" || status === "C" ? parts[2] : parts[1];
-    if (!path || seen.has(path)) continue;
-    seen.add(path);
-    files.push({ path, status: mapStatus(status), raw: code });
+  const nameStatus = await git(cwd, ["diff", "--name-status", "-z", "--find-renames", base.ref]);
+  for (const file of parseNameStatusZ(nameStatus)) {
+    if (!file.path || seen.has(file.path)) continue;
+    seen.add(file.path);
+    files.push(file);
   }
 
   if (base.mode === "worktree") {
-    const untracked = await git(cwd, ["ls-files", "--others", "--exclude-standard"]);
-    for (const path of untracked.split("\n")) {
-      if (!path.trim() || seen.has(path)) continue;
-      seen.add(path);
-      files.push({ path, status: "A", raw: "??" });
-    }
-
-    const staged = await git(cwd, ["diff", "--name-status", "--cached"]);
-    for (const line of staged.split("\n")) {
-      if (!line.trim()) continue;
-      const parts = line.split("\t");
-      const status = parts[0][0];
-      const path = status === "R" || status === "C" ? parts[2] : parts[1];
+    const untracked = await git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]);
+    for (const path of splitNul(untracked)) {
       if (!path || seen.has(path)) continue;
       seen.add(path);
-      files.push({ path, status: mapStatus(status), raw: parts[0] });
+      files.push({ path, status: "A", raw: "??" });
     }
   }
 
@@ -133,17 +117,8 @@ async function listChangedFiles(cwd, base) {
 }
 
 async function listCommitFiles(cwd, from, to) {
-  const files = [];
-  const nameStatus = await git(cwd, ["diff", "--name-status", "--find-renames", from, to]);
-  for (const line of nameStatus.split("\n")) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    const status = parts[0][0];
-    const path = status === "R" || status === "C" ? parts[2] : parts[1];
-    if (!path) continue;
-    files.push({ path, status: mapStatus(status), raw: parts[0] });
-  }
-  return files;
+  const nameStatus = await git(cwd, ["diff", "--name-status", "-z", "--find-renames", from, to]);
+  return parseNameStatusZ(nameStatus);
 }
 
 async function buildPatch(cwd, base, files, ignored) {
@@ -155,13 +130,9 @@ async function buildPatch(cwd, base, files, ignored) {
   }
 
   if (base.mode === "worktree") {
-    try {
-      const staged = await git(cwd, ["diff", "--cached"]);
-      if (staged.trim()) patch += (patch ? "\n" : "") + staged;
-    } catch {
-      // Ignore staged diff failures; unstaged evidence still stands.
-    }
-
+    // `git diff HEAD` already compares the working tree to HEAD, so it includes
+    // staged and unstaged edits that are still present. Appending `git diff --cached`
+    // would duplicate those hunks and revive staged-then-reverted lines.
     for (const file of files.filter((item) => item.raw === "??")) {
       if (ignored.has(file.path)) continue;
       patch += await untrackedHunk(cwd, file.path);
@@ -219,27 +190,111 @@ function stripIgnoredHunks(patch, ignored) {
   const parts = patch.split(/(?=^diff --git )/m);
   return parts
     .filter((part) => {
-      const match = part.match(/^diff --git a\/(.+?) b\/(.+)$/m);
-      if (!match) return true;
-      return !ignored.has(match[2]) && !ignored.has(match[1]);
+      const paths = parseDiffGitPaths(part);
+      if (!paths) return true;
+      return !ignored.has(paths.to) && !ignored.has(paths.from);
     })
     .join("");
 }
 
 function hasRelevantDirt(porcelain, ignored) {
-  for (const line of porcelain.split("\n")) {
-    if (!line.trim()) continue;
-    const path = porcelainPath(line);
+  for (const path of parsePorcelainZ(porcelain)) {
     if (path && ignored.has(path)) continue;
     return true;
   }
   return false;
 }
 
-function porcelainPath(line) {
-  const body = line.slice(3);
-  const renamed = body.split(" -> ");
-  return (renamed[1] || renamed[0] || "").trim();
+function parsePorcelainZ(text) {
+  const tokens = splitNul(text);
+  const paths = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry) continue;
+    const code = entry.slice(0, 2);
+    const path = entry.slice(3);
+    paths.push(path);
+    if (code[0] === "R" || code[0] === "C" || code[1] === "R" || code[1] === "C") {
+      i += 1; // rename/copy source path follows the destination in -z output
+    }
+  }
+  return paths;
+}
+
+function parseNameStatusZ(text) {
+  const tokens = splitNul(text);
+  const files = [];
+  for (let i = 0; i < tokens.length; ) {
+    const code = tokens[i++];
+    if (!code) continue;
+    const status = code[0];
+    if (status === "R" || status === "C") {
+      i += 1; // skip source path
+      const path = tokens[i++];
+      if (path) files.push({ path, status: mapStatus(status), raw: code });
+    } else {
+      const path = tokens[i++];
+      if (path) files.push({ path, status: mapStatus(status), raw: code });
+    }
+  }
+  return files;
+}
+
+function splitNul(text) {
+  const tokens = String(text || "").split("\0");
+  if (tokens[tokens.length - 1] === "") tokens.pop();
+  return tokens;
+}
+
+export function parseDiffGitPaths(part) {
+  const line = String(part || "").split("\n")[0];
+  if (!line.startsWith("diff --git ")) return null;
+  const rest = line.slice("diff --git ".length);
+
+  if (rest.startsWith('"')) {
+    const match = rest.match(/^("(?:\\.|[^"\\])*") ("(?:\\.|[^"\\])*")$/);
+    if (!match) return null;
+    return {
+      from: stripDiffPrefix(unquoteGitPath(match[1])),
+      to: stripDiffPrefix(unquoteGitPath(match[2])),
+    };
+  }
+
+  const splitAt = rest.lastIndexOf(" b/");
+  if (splitAt === -1 || !rest.startsWith("a/")) return null;
+  return {
+    from: rest.slice(2, splitAt),
+    to: rest.slice(splitAt + 3),
+  };
+}
+
+function stripDiffPrefix(path) {
+  if (path.startsWith("a/") || path.startsWith("b/")) return path.slice(2);
+  return path;
+}
+
+export function unquoteGitPath(value) {
+  const text = String(value || "");
+  if (!(text.startsWith('"') && text.endsWith('"'))) return text;
+  const inner = text.slice(1, -1);
+  let out = "";
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] !== "\\") {
+      out += inner[i];
+      continue;
+    }
+    const next = inner[i + 1];
+    if (next >= "0" && next <= "7") {
+      const octal = inner.slice(i + 1, i + 4).match(/^[0-7]{1,3}/)?.[0] || next;
+      out += String.fromCharCode(parseInt(octal, 8));
+      i += octal.length;
+      continue;
+    }
+    const escaped = { n: "\n", t: "\t", r: "\r", '"': '"', "\\": "\\" };
+    out += escaped[next] ?? next ?? "";
+    i += 1;
+  }
+  return out;
 }
 
 function repoRelative(root, filePath) {
@@ -308,9 +363,9 @@ export function addedLinesForFile(patch, claimed) {
   const needle = claimed.replace(/^\.\//, "");
   const parts = text.split(/(?=^diff --git )/m);
   const matched = parts.filter((part) => {
-    const header = part.match(/^diff --git a\/(.+?) b\/(.+)$/m);
-    if (!header) return false;
-    return pathMatches(header[2], needle) || pathMatches(header[1], needle);
+    const paths = parseDiffGitPaths(part);
+    if (!paths) return false;
+    return pathMatches(paths.to, needle) || pathMatches(paths.from, needle);
   });
 
   if (matched.length === 1) return addedLines(matched[0]);

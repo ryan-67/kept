@@ -87,3 +87,80 @@ describe("untracked file safety", () => {
     }
   });
 });
+
+describe("worktree patch evidence", () => {
+  it("does not duplicate staged hunks already present in git diff HEAD", async () => {
+    const dest = await makeRepo();
+    try {
+      await writeFile(
+        join(dest, "src/calc.js"),
+        "export function add(a, b) { return a + b; }\nUNIQUE_STAGED_MARKER\n",
+      );
+      await git(dest, ["add", "src/calc.js"]);
+      const evidence = await collectGitEvidence(dest);
+      const hits = evidence.patch.split("UNIQUE_STAGED_MARKER").length - 1;
+      assert.equal(hits, 1);
+    } finally {
+      await rm(dest, { recursive: true, force: true });
+    }
+  });
+
+  it("does not revive staged-then-reverted lines as patch evidence", async () => {
+    const dest = await makeRepo();
+    try {
+      await writeFile(
+        join(dest, "src/calc.js"),
+        "export function add(a, b) { return a + b; }\nSTAGED_THEN_REVERTED\n",
+      );
+      await git(dest, ["add", "src/calc.js"]);
+      await writeFile(join(dest, "src/calc.js"), "export function add(a, b) { return a + b; }\n");
+      await writeFile(join(dest, "README.md"), "dirty so the tree stays in worktree mode\n");
+
+      const evidence = await collectGitEvidence(dest);
+      assert.equal(evidence.patch.includes("STAGED_THEN_REVERTED"), false);
+      assert.equal(
+        evidence.files.some((file) => file.path === "src/calc.js"),
+        false,
+      );
+    } finally {
+      await rm(dest, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("quoted git paths", () => {
+  it("lists files with spaces and non-ASCII names without git quoting", async () => {
+    const dest = await makeRepo();
+    try {
+      await writeFile(join(dest, "src/file with spaces.js"), "export const spaced = true;\n");
+      await writeFile(join(dest, "src/café.js"), "export const cafe = true;\n");
+      await git(dest, ["add", "src/file with spaces.js"]);
+
+      const evidence = await collectGitEvidence(dest);
+      const paths = evidence.files.map((file) => file.path);
+      assert.ok(paths.includes("src/file with spaces.js"));
+      assert.ok(paths.includes("src/café.js"));
+      assert.equal(paths.some((path) => path.includes('"')), false);
+    } finally {
+      await rm(dest, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores a quoted report path with spaces", async () => {
+    const dest = await makeRepo();
+    try {
+      const report = join(dest, "closing statement.md");
+      await writeFile(join(dest, "src/calc.js"), "export function add(a, b) { return a + b + 0; }\n");
+      await writeFile(report, "I updated `src/calc.js`.\n");
+      const evidence = await collectGitEvidence(dest, { ignorePaths: [report] });
+      assert.equal(
+        evidence.files.some((file) => file.path === "closing statement.md"),
+        false,
+      );
+      assert.equal(evidence.patch.includes("I updated `src/calc.js`."), false);
+    } finally {
+      await rm(dest, { recursive: true, force: true });
+    }
+  });
+});
+
