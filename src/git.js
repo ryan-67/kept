@@ -1,7 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
+
+/** Untracked files larger than this are listed, but their contents are not read. */
+export const MAX_UNTRACKED_BYTES = 1 * 1024 * 1024;
+const BINARY_SAMPLE_BYTES = 8000;
 
 const execFileAsync = promisify(execFile);
 
@@ -160,21 +164,54 @@ async function buildPatch(cwd, base, files, ignored) {
 
     for (const file of files.filter((item) => item.raw === "??")) {
       if (ignored.has(file.path)) continue;
-      try {
-        const body = await readFile(resolve(cwd, file.path), "utf8");
-        patch += `\ndiff --git a/${file.path} b/${file.path}\nnew file\n--- /dev/null\n+++ b/${file.path}\n`;
-        patch += body
-          .split("\n")
-          .map((line) => `+${line}`)
-          .join("\n");
-        patch += "\n";
-      } catch {
-        patch += `\nnew file ${file.path}\n`;
-      }
+      patch += await untrackedHunk(cwd, file.path);
     }
   }
 
   return patch;
+}
+
+async function untrackedHunk(cwd, filePath) {
+  const header = `\ndiff --git a/${filePath} b/${filePath}\nnew file\n--- /dev/null\n+++ b/${filePath}\n`;
+  try {
+    const loaded = await readUntrackedText(resolve(cwd, filePath));
+    if (loaded.skip) {
+      return `${header}omitted ${loaded.skip} untracked file ${filePath}\n`;
+    }
+    const body = loaded.text
+      .split("\n")
+      .map((line) => `+${line}`)
+      .join("\n");
+    return `${header}${body}\n`;
+  } catch {
+    return `\nnew file ${filePath}\n`;
+  }
+}
+
+/**
+ * Read an untracked file only when it is a regular text file under the size cap.
+ * Oversized and binary files are skipped so a single path cannot exhaust memory.
+ */
+export async function readUntrackedText(absPath, { maxBytes = MAX_UNTRACKED_BYTES } = {}) {
+  const info = await stat(absPath);
+  if (!info.isFile()) return { skip: "non-file" };
+  if (info.size > maxBytes) return { skip: "oversized" };
+
+  const handle = await open(absPath, "r");
+  try {
+    const buf = Buffer.alloc(info.size);
+    const { bytesRead } = await handle.read(buf, 0, info.size, 0);
+    const slice = buf.subarray(0, bytesRead);
+    if (isBinary(slice)) return { skip: "binary" };
+    return { text: slice.toString("utf8") };
+  } finally {
+    await handle.close();
+  }
+}
+
+export function isBinary(buf) {
+  const sample = buf.subarray(0, Math.min(buf.length, BINARY_SAMPLE_BYTES));
+  return sample.includes(0);
 }
 
 function stripIgnoredHunks(patch, ignored) {

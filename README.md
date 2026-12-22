@@ -209,6 +209,7 @@ Claims about taste, readiness, or intent stay unverifiable.
 - Omissions are a reading aid. Docs, lockfiles, and generated files often change without a mention.
 - Kept does not decide whether the code is correct. It decides whether the story matches the record.
 - Git evidence is local. Kept never fetches, commits, or writes to the repo it inspects.
+- Untracked files larger than 1 MiB, and untracked binary files, are listed in the diff but their contents are not read.
 
 ## Project layout
 
