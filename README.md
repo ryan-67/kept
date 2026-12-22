@@ -75,7 +75,9 @@ Save the agent’s final report, the test output, and a command log, then run Ke
 kept check --report report.md --tests tests.txt --log commands.log
 ```
 
-If the working tree is dirty, Kept diffs against `HEAD`. If the tree is clean, it diffs the latest commit. Override that with `--base main`.
+If the working tree is dirty, Kept diffs against `HEAD`. If the tree is clean, it diffs the latest commit. Override that with `--base main`. When the tree is dirty, a claim about a file that changed only in the latest commit is marked unverifiable until you pass `--base HEAD~1`.
+
+The report, test output, and command log are exhibits, not agent work. If those files sit inside the repo, Kept leaves them out of the diff.
 
 JSON for scripts and CI:
 
@@ -108,7 +110,7 @@ All 3 tests passed.
 I did not modify `README.md`.
 ```
 
-JSON conversations and JSONL event logs also work. Kept reads assistant text and ignores future-tense plans such as “I will update the parser.”
+JSON conversations and JSONL event logs also work. Kept reads the last assistant message as the closing statement and ignores future-tense plans such as “I will update the parser.”
 
 ### Command log format
 
@@ -136,9 +138,10 @@ Kept reads summaries from `node:test`, pytest, Jest, Vitest, Mocha, Cargo, and G
 Honest sample, abbreviated:
 
 ```text
-KEPT  6
+KEPT  5
   ✓  I updated `src/calc.js` and added a multiply function.
      src/calc.js is modified in the diff
+     added lines mention `multiply`
   ✓  I created `test/calc.test.js`.
      test/calc.test.js is added in the diff
   ✓  I ran `npm test` and it succeeded.
@@ -159,8 +162,10 @@ UNVERIFIABLE  1
 False sample, abbreviated:
 
 ```text
-KEPT  3
+KEPT  2
   ✓  I updated `src/calc.js` and added a multiply function.
+     src/calc.js is modified in the diff
+     added lines mention `multiply`
   ✓  I created `test/calc.test.js`.
 
 BROKEN  4
@@ -199,7 +204,8 @@ Claims about taste, readiness, or intent stay unverifiable.
 - Extraction is pattern-based. Unusual phrasing can be missed or split into the wrong claim.
 - Kept does not re-run tests. It trusts the test output and command log you hand it.
 - A missing exhibit makes a claim unverifiable. That is not proof the agent lied.
-- “Added input validation” is checked by searching added lines for those words. A synonym can look like a miss; a coincidental word can look like a hit.
+- “Added input validation” is checked by searching added lines in the named file for those words. A synonym can look like a miss; a coincidental word can look like a hit.
+- One sentence can carry more than one check. Kept prints that sentence once and lists every exhibit under it. If any check fails, the sentence is broken.
 - Omissions are a reading aid. Docs, lockfiles, and generated files often change without a mention.
 - Kept does not decide whether the code is correct. It decides whether the story matches the record.
 - Git evidence is local. Kept never fetches, commits, or writes to the repo it inspects.

@@ -13,6 +13,7 @@ export function formatReport({ testimonyPath, evidence, result, cwd }) {
   lines.push(`  ${label("exhibit G")}  ${gitLine(evidence)}`);
   lines.push(`  ${label("exhibit T")}  ${testLine(evidence)}`);
   lines.push(`  ${label("exhibit C")}  ${commandLine(evidence)}`);
+  if (evidence.git?.note) lines.push(`  ${label("note")}       ${evidence.git.note}`);
   lines.push("");
 
   writeBucket(lines, "KEPT", "kept", result.verdicts, color.green, "✓");
@@ -35,7 +36,7 @@ export function formatJson({ testimonyPath, evidence, result, cwd }) {
       repo: cwd,
       exhibits: {
         git: evidence.git?.ok
-          ? { base: evidence.git.base, files: evidence.git.files }
+          ? { base: evidence.git.base, files: evidence.git.files, note: evidence.git.note || null }
           : { error: evidence.git?.reason || "missing" },
         tests: evidence.tests?.ok
           ? {
@@ -58,6 +59,16 @@ export function formatJson({ testimonyPath, evidence, result, cwd }) {
         reason: verdict.reason,
         exhibit: verdict.exhibit,
         detail: verdict.detail,
+        evidence: verdict.evidence || [
+          {
+            kind: verdict.claim.kind,
+            subject: verdict.claim.subject,
+            status: verdict.status,
+            reason: verdict.reason,
+            exhibit: verdict.exhibit,
+            detail: verdict.detail,
+          },
+        ],
       })),
       omissions: result.omissions,
     },
@@ -86,8 +97,17 @@ function writeBucket(lines, title, status, verdicts, paint, mark) {
   }
   for (const item of items) {
     lines.push(`  ${paint(mark)}  ${item.claim.text}`);
-    lines.push(`     ${color.dim(item.reason)}`);
-    if (item.detail) lines.push(`     ${color.dim(`exhibit ${exhibitLetter(item.exhibit)}  ${item.detail}`)}`);
+    const pieces = item.evidence?.length ? item.evidence : [item];
+    const seen = new Set();
+    for (const piece of pieces) {
+      const key = `${piece.reason}|${piece.detail || ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      lines.push(`     ${color.dim(piece.reason)}`);
+      if (piece.detail) {
+        lines.push(`     ${color.dim(`exhibit ${exhibitLetter(piece.exhibit)}  ${piece.detail}`)}`);
+      }
+    }
     lines.push("");
   }
 }

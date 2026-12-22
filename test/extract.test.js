@@ -47,4 +47,18 @@ I did not modify \`README.md\`.
     assert.ok(claims.some((claim) => claim.kind === "file_changed"));
     assert.ok(claims.some((claim) => claim.kind === "test_count"));
   });
+
+  it("uses the last assistant message as the closing statement", () => {
+    const testimony = extractTestimony(
+      JSON.stringify({
+        messages: [
+          { role: "assistant", content: "I updated `README.md`." },
+          { role: "assistant", content: "I updated `src/calc.js`." },
+        ],
+      }),
+      "transcript.json",
+    );
+    assert.equal(testimony.includes("README.md"), false);
+    assert.equal(testimony.includes("src/calc.js"), true);
+  });
 });

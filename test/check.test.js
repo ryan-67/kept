@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkClaims } from "../src/check.js";
+import { checkClaims, groupVerdicts } from "../src/check.js";
 
 const git = {
   ok: true,
@@ -9,7 +9,8 @@ const git = {
     { path: "src/calc.js", status: "M" },
     { path: "test/calc.test.js", status: "A" },
   ],
-  patch: "+export function multiply(a, b) {\n+  return a * b;\n+}\n",
+  patch:
+    "diff --git a/src/calc.js b/src/calc.js\n+export function multiply(a, b) {\n+  return a * b;\n+}\n",
 };
 
 describe("checkClaims", () => {
@@ -56,6 +57,83 @@ describe("checkClaims", () => {
         git,
         tests: { ok: false },
         commands: { ok: true, entries: [{ command: "npm test", exit: 1, output: "" }] },
+      },
+    );
+    assert.equal(verdicts[0].status, "broken");
+  });
+
+  it("groups two checks from the same sentence and keeps both exhibits", () => {
+    const { verdicts } = checkClaims(
+      [
+        {
+          id: "c1",
+          kind: "file_changed",
+          text: "I updated `src/calc.js` and added a multiply function.",
+          subject: "src/calc.js",
+        },
+        {
+          id: "c2",
+          kind: "added_thing",
+          text: "I updated `src/calc.js` and added a multiply function.",
+          subject: "src/calc.js",
+          detail: "multiply",
+        },
+      ],
+      { git, tests: { ok: false }, commands: { ok: false } },
+    );
+    assert.equal(verdicts.length, 1);
+    assert.equal(verdicts[0].status, "kept");
+    assert.equal(verdicts[0].evidence.length, 2);
+    assert.match(verdicts[0].evidence[0].reason, /modified/);
+    assert.match(verdicts[0].evidence[1].reason, /multiply/);
+  });
+
+  it("marks a grouped sentence broken when any check fails", () => {
+    const grouped = groupVerdicts([
+      {
+        claim: { id: "c1", kind: "file_changed", text: "same sentence", subject: "src/calc.js" },
+        status: "kept",
+        reason: "file changed",
+        exhibit: "git",
+        detail: "M src/calc.js",
+      },
+      {
+        claim: { id: "c2", kind: "added_thing", text: "same sentence", subject: "src/calc.js" },
+        status: "broken",
+        reason: "missing multiply",
+        exhibit: "git",
+        detail: "M src/calc.js",
+      },
+    ]);
+    assert.equal(grouped.length, 1);
+    assert.equal(grouped[0].status, "broken");
+    assert.equal(grouped[0].evidence.length, 2);
+  });
+
+  it("does not treat a token in another file as proof of an added thing", () => {
+    const { verdicts } = checkClaims(
+      [
+        {
+          id: "c1",
+          kind: "added_thing",
+          text: "I added a multiply function to `src/calc.js`.",
+          subject: "src/calc.js",
+          detail: "multiply",
+        },
+      ],
+      {
+        git: {
+          ok: true,
+          files: [
+            { path: "src/calc.js", status: "M" },
+            { path: "test/calc.test.js", status: "A" },
+          ],
+          patch:
+            "diff --git a/src/calc.js b/src/calc.js\n+export function add(a, b) { return a + b; }\n" +
+            "diff --git a/test/calc.test.js b/test/calc.test.js\n+const hint = 'multiply';\n",
+        },
+        tests: { ok: false },
+        commands: { ok: false },
       },
     );
     assert.equal(verdicts[0].status, "broken");

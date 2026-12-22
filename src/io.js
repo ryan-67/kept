@@ -23,15 +23,20 @@ export function extractTestimony(raw, filePath = "") {
   }
 
   if (ext === ".jsonl" || looksLikeJsonl(trimmed)) {
+    const assistant = [];
     const chunks = [];
     for (const line of trimmed.split(/\r?\n/)) {
       if (!line.trim()) continue;
       try {
-        chunks.push(testimonyFromJson(JSON.parse(line)));
+        const parsed = JSON.parse(line);
+        const text = testimonyFromJson(parsed);
+        if (text && isAssistantRole(parsed.role || parsed.message?.role)) assistant.push(text);
+        else if (text) chunks.push(text);
       } catch {
         chunks.push(line);
       }
     }
+    if (assistant.length) return assistant[assistant.length - 1];
     const joined = chunks.filter(Boolean).join("\n\n");
     if (joined.trim()) return joined;
   }
@@ -70,7 +75,7 @@ function testimonyFromJson(value) {
   }
   if (Array.isArray(value.messages)) {
     const assistant = value.messages.filter((message) => isAssistantRole(message.role));
-    const chosen = assistant.length ? assistant : value.messages;
+    const chosen = assistant.length ? [assistant[assistant.length - 1]] : value.messages;
     return chosen.map(testimonyFromJson).filter(Boolean).join("\n\n");
   }
   if (value.message) return testimonyFromJson(value.message);

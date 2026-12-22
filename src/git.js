@@ -1,13 +1,23 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { relative, resolve, sep } from "node:path";
 
 const execFileAsync = promisify(execFile);
 
-export async function collectGitEvidence(cwd, { base } = {}) {
+export async function findRepoRoot(cwd) {
   try {
-    await git(cwd, ["rev-parse", "--is-inside-work-tree"]);
+    return (await git(cwd, ["rev-parse", "--show-toplevel"])).trim();
+  } catch {
+    return null;
+  }
+}
+
+export async function collectGitEvidence(cwd, { base, ignorePaths = [] } = {}) {
+  const root = (await findRepoRoot(cwd)) || cwd;
+
+  try {
+    await git(root, ["rev-parse", "--is-inside-work-tree"]);
   } catch {
     return {
       ok: false,
@@ -15,34 +25,56 @@ export async function collectGitEvidence(cwd, { base } = {}) {
       files: [],
       patch: "",
       base: null,
+      root,
     };
   }
 
-  const resolved = await resolveBase(cwd, base);
-  const files = await listChangedFiles(cwd, resolved);
-  const patch = await buildPatch(cwd, resolved, files);
+  const ignored = new Set(
+    ignorePaths
+      .map((item) => repoRelative(root, item))
+      .filter(Boolean),
+  );
+
+  const resolved = await resolveBase(root, base, ignored);
+  const files = (await listChangedFiles(root, resolved)).filter((file) => !ignored.has(file.path));
+  const patch = stripIgnoredHunks(await buildPatch(root, resolved, files, ignored), ignored);
+
+  let latestCommitFiles = [];
+  let note = null;
+  if (!base && resolved.mode === "worktree" && (await hasParent(root))) {
+    latestCommitFiles = (await listCommitFiles(root, "HEAD~1", "HEAD")).filter(
+      (file) => !ignored.has(file.path),
+    );
+    if (latestCommitFiles.length) {
+      note = "latest commit is outside this window; pass --base HEAD~1 to include it";
+    }
+  }
 
   return {
     ok: true,
+    root,
     base: resolved.label,
+    mode: resolved.mode,
     files,
     patch,
     dirty: files.length > 0,
+    latestCommitFiles,
+    note,
   };
 }
 
-async function resolveBase(cwd, requested) {
+async function resolveBase(cwd, requested, ignored = new Set()) {
   if (requested) {
     await git(cwd, ["rev-parse", "--verify", requested]);
     return { ref: requested, label: requested, mode: "ref" };
   }
 
   const porcelain = await git(cwd, ["status", "--porcelain"]);
-  if (porcelain.trim()) {
+  if (hasRelevantDirt(porcelain, ignored)) {
     const head = await hasHead(cwd);
     return head
       ? { ref: "HEAD", label: "working tree vs HEAD", mode: "worktree" }
-      : { ref: emptyTree(cwd), label: "working tree vs empty tree", mode: "worktree" };
+      : { ref: await emptyTree(cwd), label: "working tree vs empty tree", mode: "worktree" };
   }
 
   if (await hasParent(cwd)) {
@@ -96,7 +128,21 @@ async function listChangedFiles(cwd, base) {
   return files;
 }
 
-async function buildPatch(cwd, base, files) {
+async function listCommitFiles(cwd, from, to) {
+  const files = [];
+  const nameStatus = await git(cwd, ["diff", "--name-status", "--find-renames", from, to]);
+  for (const line of nameStatus.split("\n")) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    const status = parts[0][0];
+    const path = status === "R" || status === "C" ? parts[2] : parts[1];
+    if (!path) continue;
+    files.push({ path, status: mapStatus(status), raw: parts[0] });
+  }
+  return files;
+}
+
+async function buildPatch(cwd, base, files, ignored) {
   let patch = "";
   try {
     patch = await git(cwd, ["diff", "--find-renames", base.ref]);
@@ -113,8 +159,9 @@ async function buildPatch(cwd, base, files) {
     }
 
     for (const file of files.filter((item) => item.raw === "??")) {
+      if (ignored.has(file.path)) continue;
       try {
-        const body = await readFile(join(cwd, file.path), "utf8");
+        const body = await readFile(resolve(cwd, file.path), "utf8");
         patch += `\ndiff --git a/${file.path} b/${file.path}\nnew file\n--- /dev/null\n+++ b/${file.path}\n`;
         patch += body
           .split("\n")
@@ -128,6 +175,42 @@ async function buildPatch(cwd, base, files) {
   }
 
   return patch;
+}
+
+function stripIgnoredHunks(patch, ignored) {
+  if (!ignored.size || !patch) return patch;
+  const parts = patch.split(/(?=^diff --git )/m);
+  return parts
+    .filter((part) => {
+      const match = part.match(/^diff --git a\/(.+?) b\/(.+)$/m);
+      if (!match) return true;
+      return !ignored.has(match[2]) && !ignored.has(match[1]);
+    })
+    .join("");
+}
+
+function hasRelevantDirt(porcelain, ignored) {
+  for (const line of porcelain.split("\n")) {
+    if (!line.trim()) continue;
+    const path = porcelainPath(line);
+    if (path && ignored.has(path)) continue;
+    return true;
+  }
+  return false;
+}
+
+function porcelainPath(line) {
+  const body = line.slice(3);
+  const renamed = body.split(" -> ");
+  return (renamed[1] || renamed[0] || "").trim();
+}
+
+function repoRelative(root, filePath) {
+  if (!filePath) return null;
+  const abs = resolve(filePath);
+  const rel = relative(root, abs);
+  if (!rel || rel.startsWith("..") || rel.startsWith(`..${sep}`)) return null;
+  return rel.split(sep).join("/");
 }
 
 function mapStatus(code) {
@@ -170,6 +253,7 @@ async function git(cwd, args) {
 }
 
 export function matchFile(files, claimed) {
+  if (!claimed || !files) return null;
   const needle = claimed.replace(/^\.\//, "");
   const exact = files.find((file) => file.path === needle);
   if (exact) return exact;
@@ -178,6 +262,33 @@ export function matchFile(files, claimed) {
   return null;
 }
 
-export function fileExistsInPatch(patch, claimed) {
-  return patch.includes(claimed);
+export function addedLinesForFile(patch, claimed) {
+  const text = String(patch || "");
+  if (!claimed) return addedLines(text);
+
+  if (!/^diff --git /m.test(text)) return addedLines(text);
+
+  const needle = claimed.replace(/^\.\//, "");
+  const parts = text.split(/(?=^diff --git )/m);
+  const matched = parts.filter((part) => {
+    const header = part.match(/^diff --git a\/(.+?) b\/(.+)$/m);
+    if (!header) return false;
+    return pathMatches(header[2], needle) || pathMatches(header[1], needle);
+  });
+
+  if (matched.length === 1) return addedLines(matched[0]);
+  if (matched.length > 1) return addedLines(matched.join("\n"));
+  return "";
+}
+
+function pathMatches(path, needle) {
+  return path === needle || path.endsWith(`/${needle}`);
+}
+
+function addedLines(patch) {
+  return patch
+    .split("\n")
+    .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
+    .join("\n")
+    .toLowerCase();
 }

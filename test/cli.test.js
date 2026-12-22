@@ -37,9 +37,14 @@ describe("sample fixtures", () => {
     assert.equal(honest.outcome.summary.broken, 0);
     assert.ok(honest.outcome.summary.kept >= 4);
     assert.ok(honest.outcome.summary.unverifiable >= 1);
+    const honestSentence = "I updated `src/calc.js` and added a multiply function.";
+    assert.equal(honest.outcome.output.split(honestSentence).length - 1, 1);
+    assert.match(honest.outcome.output, /src\/calc\.js is modified in the diff/);
+    assert.match(honest.outcome.output, /added lines mention `multiply`/);
 
     assert.ok(lie.outcome.summary.broken >= 3);
     assert.ok(lie.outcome.summary.kept >= 1);
+    assert.equal(lie.outcome.output.split(honestSentence).length - 1, 1);
     assert.ok(lie.outcome.summary.unverifiable >= 1);
     assert.ok(lie.outcome.summary.omissions >= 1);
     assert.equal(demoSucceeded(reports), true);
