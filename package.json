@@ -1,0 +1,36 @@
+{
+  "name": "kept",
+  "version": "1.0.0",
+  "description": "Cross-examine a coding agent's closing statement against git, tests, and command logs.",
+  "type": "module",
+  "bin": {
+    "kept": "./bin/kept.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "fixtures",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "demo": "node bin/kept.js demo",
+    "kept": "node bin/kept.js"
+  },
+  "keywords": [
+    "cli",
+    "git",
+    "agents",
+    "audit",
+    "verification"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ryan-67/kept.git"
+  }
+}

@@ -1,0 +1,13 @@
+# kept command log
+$ npm test
+> tiny-calc@1.0.0 test
+> node --test
+
+TAP version 13
+ok 1 - add
+ok 2 - subtract
+ok 3 - multiply
+# tests 3
+# pass 3
+# fail 0
+exit: 0
