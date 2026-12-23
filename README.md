@@ -20,6 +20,16 @@ Each claim lands in one of three trays:
 | **Broken** | An exhibit contradicts the claim |
 | **Unverifiable** | No exhibit can settle it |
 
+```mermaid
+flowchart LR
+  S["Closing statement\n(Markdown / JSONL)"] --> E["Claim extractor"]
+  G["Exhibit G\ngit diff"] --> V["Verdict engine"]
+  T["Exhibit T\ntest output"] --> V
+  C["Exhibit C\ncommand log"] --> V
+  E --> V
+  V --> O["Kept · Broken · Unverifiable\n+ Omissions (exit 0/1)"]
+```
+
 Kept also lists **omissions**: files the diff changed that the statement never owned.
 
 No model calls. No API key. No network. It runs in the git repo the agent just touched.
