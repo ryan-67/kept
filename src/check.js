@@ -1,15 +1,68 @@
 import { mentionedPaths } from "./extract.js";
 import { findCommand } from "./parse-commands.js";
-import { matchFile } from "./git.js";
+import { addedLinesForFile, matchFile } from "./git.js";
 
 /**
  * Cross-examine claims against independent exhibits.
  * Testimony never proves itself.
  */
 export function checkClaims(claims, evidence) {
-  const verdicts = claims.map((claim) => judge(claim, evidence));
+  const verdicts = groupVerdicts(claims.map((claim) => judge(claim, evidence)));
   const omissions = findOmissions(claims, evidence);
   return { verdicts, omissions };
+}
+
+/**
+ * One sentence can carry more than one check. Show it once, keep every exhibit.
+ * The grouped status is the worst child: broken beats unverifiable beats kept.
+ */
+export function groupVerdicts(verdicts) {
+  const groups = [];
+  const index = new Map();
+
+  for (const verdict of verdicts) {
+    const key = verdict.claim.text;
+    const piece = {
+      kind: verdict.claim.kind,
+      subject: verdict.claim.subject,
+      status: verdict.status,
+      reason: verdict.reason,
+      exhibit: verdict.exhibit,
+      detail: verdict.detail,
+    };
+
+    if (!index.has(key)) {
+      index.set(key, groups.length);
+      groups.push({
+        claim: verdict.claim,
+        status: verdict.status,
+        reason: verdict.reason,
+        exhibit: verdict.exhibit,
+        detail: verdict.detail,
+        evidence: [piece],
+      });
+      continue;
+    }
+
+    const group = groups[index.get(key)];
+    group.evidence.push(piece);
+    group.status = worseStatus(group.status, verdict.status);
+    group.reason = group.evidence.map((item) => item.reason).join("; ");
+    group.exhibit = group.evidence.every((item) => item.exhibit === group.evidence[0].exhibit)
+      ? group.evidence[0].exhibit
+      : "mixed";
+    group.detail = group.evidence
+      .map((item) => item.detail)
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  return groups;
+}
+
+function worseStatus(left, right) {
+  const rank = { kept: 0, unverifiable: 1, broken: 2 };
+  return rank[right] > rank[left] ? right : left;
 }
 
 function judge(claim, evidence) {
@@ -56,6 +109,14 @@ function judgeFile(claim, evidence, expect) {
   }
   const hit = matchFile(evidence.git.files, claim.subject);
   if (!hit) {
+    const committed = matchFile(evidence.git.latestCommitFiles, claim.subject);
+    if (committed) {
+      return unverifiable(
+        claim,
+        `${committed.path} changed in the latest commit; pass --base HEAD~1 to include it`,
+        "git",
+      );
+    }
     return broken(claim, `${claim.subject} is not in the git diff`, "git", exhibitGit(evidence));
   }
   if (expect === "created" && hit.status !== "A") {
@@ -91,6 +152,14 @@ function judgeUntouched(claim, evidence) {
       `${hit.path} is ${statusWord(hit.status)} in the diff`,
       "git",
       exhibitGit(evidence),
+    );
+  }
+  const committed = matchFile(evidence.git.latestCommitFiles, claim.subject);
+  if (committed) {
+    return unverifiable(
+      claim,
+      `${committed.path} changed in the latest commit; pass --base HEAD~1 to include it`,
+      "git",
     );
   }
   return kept(claim, `${claim.subject} does not appear in the diff`, "git", exhibitGit(evidence));
@@ -219,12 +288,17 @@ function judgeAddedThing(claim, evidence) {
   if (tokens.length === 0) {
     return unverifiable(claim, "the added work is not specific enough to search for", "git");
   }
-  const patch = evidence.git.patch || "";
-  const addedLines = patch
-    .split("\n")
-    .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
-    .join("\n")
-    .toLowerCase();
+  const addedLines = addedLinesForFile(evidence.git.patch || "", claim.subject);
+  if (claim.subject && !addedLines && !matchFile(evidence.git.files, claim.subject)) {
+    const committed = matchFile(evidence.git.latestCommitFiles, claim.subject);
+    if (committed) {
+      return unverifiable(
+        claim,
+        `${committed.path} changed in the latest commit; pass --base HEAD~1 to include it`,
+        "git",
+      );
+    }
+  }
 
   const missing = tokens.filter((token) => !addedLines.includes(token));
   if (missing.length === 0) {

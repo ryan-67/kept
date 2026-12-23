@@ -1,6 +1,6 @@
 {
   "name": "kept",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Cross-examine a coding agent's closing statement against git, tests, and command logs.",
   "type": "module",
   "bin": {
